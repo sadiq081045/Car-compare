@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Car Compare Camera</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0f1216;color:#fff;font-family:system-ui,sans-serif;text-align:center}
+main{max-width:480px;margin:0 auto;padding:12px 16px 32px}
+input,select,button,.pick{font:inherit;border-radius:10px;border:1px solid #3a434f;background:#1c222a;color:#fff;padding:11px;width:100%}
+button,.pick{font-weight:700;cursor:pointer}
+button:disabled{opacity:.4}
+.row{display:flex;gap:8px;margin:8px 0}
+.row>*{flex:1;min-width:0}
+#stage{display:block;margin:8px auto;max-width:100%;max-height:60vh;border-radius:12px;background:#000}
+.go{background:#d92d20;border-color:#d92d20}
+.on{background:#ffd23f;color:#111;border-color:#ffd23f}
+.ok{background:#1a7f37;border-color:#1a7f37}
+#msg{min-height:1.4em;color:#ffd23f;margin:8px 0}
+.pick{display:block}
+#gallery{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}
+#gallery img{width:100%;border-radius:8px;display:block}
+@media (orientation:landscape) and (max-height:600px){
+main{max-width:none;display:grid;grid-template-columns:auto 1fr;column-gap:12px;align-content:start;padding:8px}
+main>*{grid-column:2;margin:4px 0}
+#stage{grid-column:1;grid-row:1/span 9;position:sticky;top:8px;align-self:start;height:calc(100vh - 16px);max-height:none;margin:0}
+}
+</style>
+</head>
+<body>
+<main>
+<div class="row"><input id="n1" value="Toyota Corolla" aria-label="Car 1 name (top)"><input id="n2" value="Honda" aria-label="Car 2 name (bottom)"></div>
+<div class="row"><select id="part" aria-label="Part of the car"></select></div>
+<div class="row"><button id="start">Open camera</button><label class="pick">From gallery<input id="file" type="file" accept="image/*" hidden></label></div>
+<div id="msg" role="status">Open the camera, then snap Car 1.</div>
+<canvas id="stage" width="1080" height="1350"></canvas>
+<div class="row"><button id="c1">Car 1 (up)</button><button id="c2">Car 2 (down)</button></div>
+<label><input type="checkbox" id="ghost" checked> Show faint other car to match size</label>
+<div class="row"><button id="snap" class="go" disabled>Snap</button></div>
+<div class="row"><button id="save" class="ok" disabled>Save this picture</button><button id="all" disabled>Save all</button></div>
+<div id="gallery"></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const PARTS=['Front Fascia','Side Profile','Rear End','Cockpit and Dashboard','Odometer Reading','Front Cabin','Rear Cabin','Engine Bay','Wheels and Tyres','Headlamps','Boot Space'];
+PARTS.forEach(p=>$('part').add(new Option(p,p)));
+const ctx=$('stage').getContext('2d');
+const cam=document.createElement('video');cam.muted=true;cam.playsInline=true;
+const shots={};          // part -> [car1, car2]
+const done={};           // part -> finished JPEG file
+let car=0,stream=null;
+const pair=p=>shots[p]||(shots[p]=[null,null]);
+
+function cover(c,src,y){  // fill a 1080 x 608 box, crop the middle
+  const w=src.videoWidth||src.naturalWidth||src.width,h=src.videoHeight||src.naturalHeight||src.height;
+  if(!w)return;
+  const s=Math.max(1080/w,608/h),sw=1080/s,sh=608/s;
+  c.drawImage(src,(w-sw)/2,(h-sh)/2,sw,sh,0,y,1080,608);
+}
+function box(src){const c=document.createElement('canvas');c.width=1080;c.height=608;cover(c.getContext('2d'),src,0);return c;}
+
+function paint(c,part,editing){
+  const p=pair(part);
+  [0,1].forEach(i=>{
+    const y=i*742;
+    c.fillStyle=i?'#33291f':'#26303b';c.fillRect(0,y,1080,608);
+    const live=editing&&i===car&&stream&&!p[i];
+    if(live){
+      cover(c,cam,y);
+      if($('ghost').checked&&p[1-i]){c.globalAlpha=.3;c.drawImage(p[1-i],0,y);c.globalAlpha=1;}
+    }else if(p[i])c.drawImage(p[i],0,y);
+    if(editing&&i===car){
+      c.strokeStyle='#ffd23f';c.lineWidth=8;c.strokeRect(4,y+4,1072,600);
+      if(live){c.lineWidth=3;c.setLineDash([18,14]);c.strokeRect(60,y+60,960,488);c.setLineDash([]);}
+    }
+  });
+  c.fillStyle='#111418';c.fillRect(0,608,1080,134);
+  c.textBaseline='middle';c.textAlign='left';c.font='700 56px system-ui';
+  [$('n1').value,$('n2').value].forEach((n,i)=>{
+    const y=i?766:24;
+    c.fillStyle='rgba(0,0,0,.65)';c.fillRect(60,y,Math.min(c.measureText(n).width,820)+40,84);
+    c.fillStyle='#fff';c.fillText(n,80,y+44,820);
+  });
+  c.font='700 56px system-ui';c.textAlign='center';
+  c.fillStyle='#ffd23f';c.fillText(part,540,675,1000);
+}
+function loop(){paint(ctx,$('part').value,true);requestAnimationFrame(loop);}
+loop();
+
+function refresh(){
+  const part=$('part').value,p=pair(part);
+  ['c1','c2'].forEach((id,i)=>{$(id).className=i===car?'on':'';$(id).textContent=`Car ${i+1} (${i?'down':'up'})${p[i]?' ✓':''}`;});
+  $('snap').textContent=p[car]?'Snap again':'Snap';
+  $('snap').disabled=!stream&&!p[car];
+  $('save').disabled=!done[part];
+  $('all').disabled=!Object.keys(done).length;
+}
+const say=t=>$('msg').textContent=t;
+
+// Make the finished picture once both cars are in
+function build(part){
+  const p=pair(part);
+  if(!p[0]||!p[1])return;
+  const c=document.createElement('canvas');c.width=1080;c.height=1350;
+  paint(c.getContext('2d'),part,false);
+  c.toBlob(blob=>{
+    const n=String(PARTS.indexOf(part)+1).padStart(2,'0');
+    done[part]=new File([blob],`${n} ${part}.jpg`,{type:'image/jpeg'});
+    gallery();refresh();say(part+' is ready. Save it, or choose the next part.');
+  },'image/jpeg',.92);
+}
+function gallery(){
+  $('gallery').replaceChildren(...PARTS.filter(p=>done[p]).map(p=>{
+    const img=new Image();img.alt=p;img.src=URL.createObjectURL(done[p]);
+    img.onclick=()=>{$('part').value=p;car=0;refresh();};
+    return img;
+  }));
+}
+function put(src){
+  const part=$('part').value;
+  pair(part)[car]=box(src);
+  if(!pair(part)[1-car]){car=1-car;say('Good. Now the other car. Match the faint picture.');refresh();}
+  else{refresh();build(part);}
+}
+$('snap').onclick=()=>{
+  const p=pair($('part').value);
+  if(p[car]){p[car]=null;delete done[$('part').value];gallery();say(stream?'Snap it again.':'Open the camera or pick from gallery.');refresh();}
+  else if(cam.videoWidth)put(cam);
+};
+$('start').onclick=async()=>{
+  try{
+    if(stream)stream.getTracks().forEach(t=>t.stop());
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1920},height:{ideal:1080}}});
+    cam.srcObject=stream;await cam.play();say('Camera ready. Turn your phone sideways.');
+  }catch(e){stream=null;say('Camera did not open. Use an https link and allow the camera, or use From gallery.');}
+  refresh();
+};
+$('file').onchange=e=>{
+  const f=e.target.files[0];if(!f)return;
+  const img=new Image();
+  img.onload=()=>{put(img);URL.revokeObjectURL(img.src);};
+  img.onerror=()=>say('That photo could not open. Try another one.');
+  img.src=URL.createObjectURL(f);e.target.value='';
+};
+async function save(files){
+  if(navigator.canShare&&navigator.canShare({files})){
+    try{await navigator.share({files});return;}catch(e){if(e.name==='AbortError')return;}
+  }
+  for(const f of files){
+    const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=f.name;a.click();
+    await new Promise(r=>setTimeout(r,500));
+  }
+}
+$('save').onclick=()=>save([done[$('part').value]]);
+$('all').onclick=()=>save(PARTS.filter(p=>done[p]).map(p=>done[p]));
+$('part').onchange=()=>{car=0;refresh();};
+$('c1').onclick=()=>{car=0;refresh();};
+$('c2').onclick=()=>{car=1;refresh();};
+$('n1').onchange=$('n2').onchange=()=>Object.keys(done).forEach(build);
+addEventListener('beforeunload',e=>{if(Object.values(shots).some(p=>p[0]||p[1]))e.preventDefault();});
+refresh();
+</script>
+</body>
+</html>
